@@ -158,6 +158,13 @@ def render(state):
         details.append(inline(text("API ", MUTED), text("…" if pending else "—", MUTED)))
 
     if hist:
+        if hist.missing:
+            name = clean(hist.missing[0], 48)
+            more = f" +{len(hist.missing) - 1}" if len(hist.missing) > 1 else ""
+            if HISTORY.catalog.checking:
+                details.append(text(f"ищу тариф {name}…", MUTED))
+            else:
+                details.append(text(f"нет цены · добавь {name}{more} в rates.json", "#F9CB4A"))
         for caption, value in (("сегодня", hist.day), ("7д", hist.week)):
             if value:
                 details.append(inline(text(caption + " ", MUTED), text(value)))

@@ -12,8 +12,8 @@ import threading
 def install():
     codex = shutil.which("codex") or str(Path.home() / ".local/bin/codex")
     provider = Path(__file__).resolve().with_name("statusline.py")
-    if not provider.is_file() or not provider.with_name("usage.py").is_file():
-        raise ValueError("Положи установщик рядом со statusline.py и usage.py.")
+    if not all(provider.with_name(name).is_file() for name in ("statusline.py", "usage.py", "pricing.py")):
+        raise ValueError("Положи установщик рядом со statusline.py, usage.py и pricing.py.")
     changes = {
         "features.tui_extensions_statusline": True,
         "mcp_servers.codex-gradient.command": sys.executable,

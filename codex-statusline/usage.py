@@ -10,38 +10,15 @@ from datetime import datetime
 from itertools import chain
 from pathlib import Path
 
-# Input, cached input, output. https://developers.openai.com/api/docs/pricing
-RATES = {
-    "gpt-6.2-astra": (8, .4, 40), "gpt-6.2-sol": (2, .1, 10),
-    "gpt-6-astra": (10, 1, 50), "gpt-6.1-sol": (2, .1, 10),
-    "gpt-6.1-terra": (1, .05, 5), "gpt-6-luna": (.1, .01, .5),
-    "gpt-6-sol": (2, .2, 10), "gpt-5.6-sol": (5, .5, 30),
-    "gpt-5.6-terra": (2, .2, 12), "gpt-5.6-luna": (.2, .02, 1.2),
-}
+from pricing import Catalog, RATES, estimate, model_id
+
 WEEK = 7 * 86400
 UUID = re.compile(r"[0-9a-fA-F-]{36}")
 ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`$", re.M)
 SKILL = re.compile(r"^- ([^:\n]+(?::[^:\s]+)?): [^\n]*?\(file: ([^\n]+?/SKILL\.md)\)\s*$", re.M)
 CAT_SKILL = re.compile(r"""^\s*cat\s+['"]?([^"'\n;&|]+?/SKILL\.md)['"]?\s*$""", re.M)
-Bill = namedtuple("Bill", "key timestamp cost")
-Summary = namedtuple("Summary", "cost day week skills available seconds started cache")
-
-
-def estimate(model, usage):
-    rates = RATES.get(re.sub(r"-\d{4}-\d\d-\d\d$", "", model or ""))
-    if not rates or usage.get("input_tokens") is None or usage.get("output_tokens") is None:
-        return None
-    total = usage["input_tokens"]
-    cached = min(total, usage.get("cached_input_tokens") or 0)
-    written = min(total - cached, usage.get("cache_write_input_tokens") or 0)
-    incoming, hit, outgoing = rates
-    # Rollouts give one cache-write count. Use the published 30-minute tariff.
-    inputs = (total - cached - written) * incoming + cached * hit + written * incoming * 1.25
-    outputs = usage["output_tokens"] * outgoing  # includes reasoning tokens
-    if total > 272000:
-        inputs *= 2
-        outputs *= 1.5
-    return (inputs + outputs) / 1_000_000
+Bill = namedtuple("Bill", "key timestamp cost missing")
+Summary = namedtuple("Summary", "cost day week skills available seconds started cache missing")
 
 
 def stamp(value):
@@ -49,9 +26,10 @@ def stamp(value):
 
 
 class Session:
-    def __init__(self, sid, detailed):
+    def __init__(self, sid, detailed, rates=RATES):
         self.sid = sid
         self.detailed = detailed
+        self.rates = rates
         self.offset = 0
         self.inode = None
         self.scope = None
@@ -69,7 +47,7 @@ class Session:
         with path.open("rb") as stream:
             stat = os.fstat(stream.fileno())
             if self.inode != stat.st_ino or stat.st_size < self.offset:
-                self.__init__(self.sid, self.detailed)
+                self.__init__(self.sid, self.detailed, self.rates)
                 self.inode = stat.st_ino
             stream.seek(self.offset)
             for line in stream:
@@ -91,6 +69,12 @@ class Session:
                     except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
                         continue
 
+    def bill(self, key, timestamp, model, usage):
+        cost = estimate(model, usage, self.rates)
+        name = model_id(model) if cost is None else None
+        missing = name if name and name not in self.rates else None
+        return Bill(key, stamp(timestamp), cost, missing)
+
     def consume(self, event):
         kind, data = event["type"], event["payload"]
         if kind == "session_meta":
@@ -110,7 +94,7 @@ class Session:
             usage = data["usage"]
             key = data.get("response_id") or (self.sid, event.get("ordinal", event["timestamp"]))
             model = data.get("model") or self.model
-            self.records[key] = Bill(key, stamp(event["timestamp"]), estimate(model, usage))
+            self.records[key] = self.bill(key, event["timestamp"], model, usage)
             self.latest_cache = usage.get("cached_input_tokens")
         elif kind == "event_msg":
             action = data.get("type")
@@ -120,7 +104,7 @@ class Session:
                 total = (info.get("total_token_usage") or {}).get("total_tokens")
                 if last and total:
                     key = (self.sid, total)
-                    self.legacy.setdefault(key, Bill(key, stamp(event["timestamp"]), estimate(self.model, last)))
+                    self.legacy.setdefault(key, self.bill(key, event["timestamp"], self.model, last))
                     self.latest_cache = last.get("cached_input_tokens")
             elif self.detailed and action == "task_started":
                 self.started = data.get("started_at") or stamp(event["timestamp"])
@@ -167,7 +151,7 @@ def money(bills):
         return None
     known = [b.cost for b in bills if b.cost is not None]
     if not known:
-        return None
+        return "—"
     return ("≥" if len(known) < len(bills) else "≈") + "${:,.2f}".format(sum(known))
 
 
@@ -175,6 +159,8 @@ class History:
     """Follow append-only rollouts off the MCP polling thread."""
     def __init__(self, root):
         self.root = root
+        self.catalog = Catalog(root)
+        self.rates = self.catalog.rates()
         self.sessions = {}
         self.selected = ""
         self.result = (None, None)
@@ -198,12 +184,21 @@ class History:
             self.wake.clear()
             sid = self.selected
             try:
-                self.result = (sid, self.refresh(sid, time.time()))
+                summary = self.refresh(sid, time.time())
+                self.result = (sid, summary)
+                # Publish local results before any network I/O on this worker.
+                if summary and self.catalog.update(summary.missing):
+                    continue
             except (OSError, ValueError, sqlite3.Error):
                 self.result = (sid, None)
             self.wake.wait(2)
 
     def refresh(self, sid, now):
+        rates = self.catalog.rates()
+        if rates != self.rates:
+            # Bills cache their costs. Reprice existing records as well as new ones.
+            self.sessions.clear()
+            self.rates = rates
         cutoff = now - WEEK
         db = self.root / "state_5.sqlite"
         with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=.2) as conn:
@@ -217,7 +212,7 @@ class History:
         for key, filename in files.items():
             session = self.sessions.get(key)
             if session is None or (key == sid and not session.detailed):
-                session = self.sessions[key] = Session(key, key == sid)
+                session = self.sessions[key] = Session(key, key == sid, self.rates)
             try:
                 session.read(Path(filename))
             except OSError:
@@ -231,6 +226,8 @@ class History:
                 recent.update((b.key, b) for b in session.bills() if cutoff <= b.timestamp <= now)
         midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         available = set(current.catalog.values()) | current.skills.keys()
-        return Summary(money(list(current.bills())), money([b for b in recent.values() if b.timestamp >= midnight]),
+        bills = list(current.bills())
+        missing = tuple(dict.fromkeys(b.missing for b in chain(bills, recent.values()) if b.missing))
+        return Summary(money(bills), money([b for b in recent.values() if b.timestamp >= midnight]),
                        money(list(recent.values())), tuple(current.skills), len(available) if current.catalog else None,
-                       sum(current.durations.values()), current.started, current.latest_cache)
+                       sum(current.durations.values()), current.started, current.latest_cache, missing)
