@@ -1,5 +1,7 @@
 # claude-statusline-limits
 
+Для Codex CLI в репозитории есть отдельная [градиентная строка с инструкцией по установке](codex-statusline/README.md).
+
 Статус-строка для [Claude Code](https://claude.com/claude-code) с **тратами токенов и лимитами подписки** прямо внизу окна:
 
 ![Статус-строка с радужными полосками](docs/preview.png)
