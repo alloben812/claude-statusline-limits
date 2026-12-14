@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -94,7 +95,7 @@ class HistoryTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.path = self.root / "rollout.jsonl"
         self.now = int(time.time())
-        with sqlite3.connect(self.root / "state_5.sqlite") as db:
+        with closing(sqlite3.connect(self.root / "state_5.sqlite")) as db, db:
             db.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT, updated_at INTEGER)")
             db.execute("INSERT INTO threads VALUES (?,?,?)", (SID, str(self.path), int(self.now)))
         self.history = History(self.root)
@@ -163,7 +164,7 @@ class HistoryTests(unittest.TestCase):
                                                usage=dict(input_tokens=300, output_tokens=25)))
         sid = "12345678-1234-1234-1234-123456789def"
         path = self.root / "astra.jsonl"
-        with sqlite3.connect(self.root / "state_5.sqlite") as db:
+        with closing(sqlite3.connect(self.root / "state_5.sqlite")) as db, db:
             db.execute("INSERT INTO threads VALUES (?,?,?)", (sid, str(path), self.now))
         self.append("session_meta", {"id": sid, "creator_user_id": "test"}, path)
         self.append("token_usage_record", dict(model="gpt-6.3-astra", response_id="astra",
