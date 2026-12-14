@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 from collections import namedtuple
+from contextlib import closing
 from datetime import datetime
 from itertools import chain
 from pathlib import Path
@@ -201,7 +202,7 @@ class History:
             self.rates = rates
         cutoff = now - WEEK
         db = self.root / "state_5.sqlite"
-        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=.2) as conn:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=.2)) as conn:
             rows = conn.execute("SELECT id, rollout_path FROM threads WHERE updated_at >= ? OR id = ?",
                                 (int(cutoff), sid)).fetchall()
         files = dict(rows)
