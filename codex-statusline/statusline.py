@@ -87,6 +87,10 @@ def clean(value, size=32):
     return value if len(value) <= size else value[:size - 1] + "…"
 
 
+def is_auto_review(value):
+    return clean(value).casefold() in ("codex-auto-review", "codex auto review")
+
+
 def label(minutes):
     if minutes is None:
         return "лимит"
@@ -101,6 +105,8 @@ def limits(account, now):
     items = []
     snapshots = sorted(account.get("rate_limits") or [], key=lambda s: s.get("limit_id") != "codex")
     for snap in snapshots:
+        if is_auto_review(snap.get("limit_id")) or is_auto_review(snap.get("limit_name")):
+            continue
         scope = snap.get("limit_name") or snap.get("limit_id") or ""
         prefix = "" if scope.lower() in ("", "codex") else clean(scope, 20) + " "
         for key in ("primary_limit", "secondary_limit"):
@@ -126,6 +132,8 @@ def render(state):
     thread = state.get("thread") or {}
     model = thread.get("model") or {}
     name = clean(model.get("display_name") or model.get("id") or "Codex")
+    if is_auto_review(model.get("id")) or is_auto_review(name):
+        name = "Codex"
     version = re.match(r"(\d+)\.(\d+)", (state.get("app") or {}).get("cli_version", ""))
     if not version or tuple(map(int, version.groups())) < (0, 174):
         return name
@@ -149,24 +157,17 @@ def render(state):
         top.append(inline(*parts))
     top.extend(limits(state.get("account") or {}, now))
     details = []
-    if hist and hist.cost:
-        details.append(inline(text("API ", MUTED), text(hist.cost, LIGHT, True)))
-    elif (usage.get("total") or {}).get("total_input_tokens") == 0 and not (usage.get("total") or {}).get("output_tokens"):
-        details.append(inline(text("API ", MUTED), text("≈$0.00")))
-    else:
-        pending = thread.get("id") and HISTORY.result[0] != thread["id"]
-        details.append(inline(text("API ", MUTED), text("…" if pending else "—", MUTED)))
+    total = usage.get("total") or {}
+    cost = hist.cost if hist else None
+    if cost is None and total.get("total_input_tokens") == 0 and not total.get("output_tokens"):
+        cost = "≈$0.00"
+    # Keep price discovery in the background. Only show amounts we can estimate.
+    if cost and cost != "—":
+        details.append(inline(text("API ", MUTED), text(cost, LIGHT, True)))
 
     if hist:
-        if hist.missing:
-            name = clean(hist.missing[0], 48)
-            more = f" +{len(hist.missing) - 1}" if len(hist.missing) > 1 else ""
-            if HISTORY.catalog.checking:
-                details.append(text(f"ищу тариф {name}…", MUTED))
-            else:
-                details.append(text(f"нет цены · добавь {name}{more} в rates.json", "#F9CB4A"))
         for caption, value in (("сегодня", hist.day), ("7д", hist.week)):
-            if value:
+            if value and value != "—":
                 details.append(inline(text(caption + " ", MUTED), text(value)))
         if hist.cache is not None:
             details.append(inline(text("кэш ", MUTED), text(tokens(hist.cache))))
@@ -178,7 +179,9 @@ def render(state):
     mode = (thread.get("permissions") or {}).get("display_name")
     if mode:
         details.append(text(clean(mode, 24), MUTED))
-    rows = [row(top), row(details)]
+    rows = [row(top)]
+    if details:
+        rows.append(row(details))
     if hist and (hist.available is not None or hist.skills):
         count = str(len(hist.skills))
         if hist.available is not None:
