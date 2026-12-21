@@ -132,6 +132,11 @@ for f in "${files[@]}"; do
     path=$(dest "$f")
     [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || fail "Ожидался обычный файл $path"
 done
+for name in statusline-projects.json tab-subprojects.json; do
+    if [[ -f "private/$name" ]]; then
+        /usr/bin/plutil -convert xml1 -o - -- "private/$name" >/dev/null || fail "Повреждён $name"
+    fi
+done
 mkdir -p "$auto" "$fonts" "$state/original" "$state/current" "$HOME/Library/Logs"
 backup=$(mktemp -d "$state/backup.XXXXXXXX")
 for f in "${files[@]}"; do
@@ -152,7 +157,6 @@ for f in "${files[@]}"; do
 done
 for name in statusline-projects.json tab-subprojects.json; do
     if [[ -f "private/$name" && ! -e "$config/$name" && ! -L "$config/$name" ]]; then
-        /usr/bin/plutil -lint -- "private/$name" >/dev/null || fail "Повреждён $name"
         put "private/$name" "$config/$name" 600
     fi
 done

@@ -246,6 +246,42 @@ async def scenarios(connection, app, wid):
         loc(s[2]) == ("Пауза", "Docs"), "11. первый вход в «Паузу» перетаскиванием на заголовок принёс Docs"
     )
 
+    # Select destinations through the actual menu logic with automatic answers.
+    async def transfer(sid, *answers):
+        prompts = iter(answers)
+
+        async def choose(window, title, detail, items):
+            prefix = next(prompts)
+            return next(i for i, item in enumerate(items) if item.startswith(prefix))
+
+        T.choose = choose
+        await T.transfer_menu(sid)
+        await settle()
+
+    await transfer(s[0], "Только этот", "Очередь", "Без проекта")
+    check(loc(s[0]) == ("Очередь", None), "12. явный выбор корня побеждает историю")
+    for j, status in [(0, "Очередь"), (1, "Очередь"), (2, "Пауза")]:
+        await T.place(W(), [tab_of(s[j])], status, "Build")
+        await settle()
+    untouched = loc(s[3])
+    await transfer(s[0], "Весь проект", "Пауза")
+    check(
+        all(loc(x) == ("Пауза", "Build") for x in s[:3]) and loc(s[3]) == untouched,
+        "12. весь проект из очереди добавлен к существующему проекту на паузе",
+    )
+    check(len(tgb.members(W(), sub("Пауза", "Build"))) == 3, "12. три чата в одной подгруппе")
+    await transfer(s[0], "Весь проект", "Фокус")
+    check(all(loc(x) == ("Фокус на сегодня", "Build") for x in s[:3]), "12. перенос в новый раздел")
+    await transfer(s[0], "Только этот", "Очередь", "Build")
+    check(
+        loc(s[0]) == ("Очередь", "Build") and loc(s[1]) == ("Фокус на сегодня", "Build"),
+        "12. перенос одного чата",
+    )
+    await transfer(s[1], "Весь проект", "Вне групп")
+    check(all(loc(x) == (None, None) for x in s[1:3]), "12. снятие группировки без закрытия вкладок")
+    await transfer(s[1], "Только этот", "Фокус", "Build")
+    check(loc(s[1]) == ("Фокус на сегодня", "Build"), "12. возврат из вне групп")
+
     # служебные вкладки прежней версии: пустая оболочка закрывается, занятая остаётся
     await app.get_session_by_id(s[1]).async_send_text("sleep 120\n")
     await asyncio.sleep(2)

@@ -17,12 +17,13 @@ class Portable(IsolatedAsyncioTestCase):
         ):
             for args in p.GROUPS:
                 await p.register(None, t, *args)
+            await p.register_transfer(None, t)
             for args in p.LAUNCHERS:
                 await p.register_launcher(None, t, *args)
-        self.assertEqual(len(t.bar_items), 6)
+        self.assertEqual(len(t.bar_items), 7)
         original = {"components": [{"class": "user-clock"}], "custom": 42}
         result = p.merged_layout(original, t.bar_items)
-        self.assertEqual(len(result["components"]), 7)
+        self.assertEqual(len(result["components"]), 8)
         self.assertEqual(p.merged_layout(result, t.bar_items), result)
         self.assertEqual(result["components"][0], original["components"][0])
         self.assertEqual(result["custom"], 42)

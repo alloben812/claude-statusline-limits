@@ -1114,64 +1114,218 @@ class Tabs:
         return shade(top.color.hex) if top.color else None
 
     async def move(self, session_id, name, color):
+        """Shortcut buttons preserve the last project of the target stage."""
         async with self.lock:
             await self.app.async_refresh()
             window, tab = self.find(session_id)
             if tab is None or group_name(tab) == name:
                 return
-            if sub_group(tab) and tab_session(tab) not in self.placeholders:
-                # При быстром клике наблюдатель мог ещё не увидеть исходный подпроект.
+            if tab_session(tab) not in self.placeholders:
                 await self.projects.observe(tab, self.memory)
-            await self.move_to_status(window, tab, session_id, name, color)
+            project = self.projects.choice(tab, name, self.memory)
+            await self.place(window, [tab], name, project)
         await self.redraw_all()
 
-    async def move_to_status(self, window, tab, session_id, name, color):
-        if name is None:
-            # Из подпроекта вкладка сначала выходит в родительскую группу, поэтому снимаем дважды.
-            for _ in range(2):
-                await tab.async_remove_from_tab_group()
-                await self.app.async_refresh()
-                window, tab = self.find(session_id)
-                if tab is None or tab.tab_group is None:
-                    break
+    async def place(self, window, tabs, status, project):
+        """Move a snapshot of tabs under the layout lock. Explicit choices win over history."""
+        if status is not None and status not in STAGES:
+            raise ValueError("Неизвестный статус")
+        ids = [t.tab_id for t in tabs]
+        if not ids:
             return
-        before = [(t.tab_id, group_name(t)) for t in window.tabs]
-        group = find_top(window, name)
-        if group is None:
-            await window.async_create_tab_group(
-                HEADINGS.get(name, name), [tab], iterm2.Color.from_hex(color)
-            )
-        else:
-            await tab.async_add_to_tab_group(group)
-        await self.keep_order(window.window_id, before, tab.tab_id, name)
+        wid = window.window_id
 
-    async def keep_order(self, window_id, before, moved_id, name):
-        # iTerm подтягивает группу к месту вкладки, а не вкладку к группе. Возвращаем группы
-        # на прежние места, а вкладку ставим в конец её новой группы.
-        order = [tab_id for tab_id, _ in before if tab_id != moved_id]
-        groups = {tab_id: group for tab_id, group in before}
-        positions = [i for i, tab_id in enumerate(order) if groups[tab_id] == name]
-        if positions:
-            position = positions[-1] + 1
+        async def refresh():
+            await self.app.async_refresh()
+            current = self.app.get_window_by_id(wid)
+            live = {t.tab_id: t for t in current.tabs} if current else {}
+            if not all(i in live for i in ids):
+                raise RuntimeError("Состав окна изменился. Проверь вкладки и повтори перенос.")
+            return current, [live[i] for i in ids]
+
+        if status is None:
+            project = None
+            for _ in range(2):
+                grouped = [t for t in tabs if t.tab_group]
+                if not grouped:
+                    break
+                for tab in grouped:
+                    await tab.async_remove_from_tab_group()
+                window, tabs = await refresh()
         else:
-            rank = [title for _, title, _, _ in GROUPS]
-            earlier = [
-                i
-                for i, tab_id in enumerate(order)
-                if groups[tab_id] in rank and rank.index(groups[tab_id]) < rank.index(name)
-            ]
-            later = [
-                i
-                for i, tab_id in enumerate(order)
-                if groups[tab_id] in rank and rank.index(groups[tab_id]) > rank.index(name)
-            ]
-            position = earlier[-1] + 1 if earlier else later[0] if later else len(order)
-        order.insert(position, moved_id)
+            top = find_top(window, status)
+            if top is None:
+                await window.async_create_tab_group(
+                    HEADINGS[status], tabs, iterm2.Color.from_hex(group_color(status))
+                )
+                window, tabs = await refresh()
+                top = find_top(window, status)
+            if top is None:
+                raise RuntimeError("iTerm не создал раздел")
+            if top.collapsed:
+                await top.async_set_collapsed(False)
+            child = next((g for g in subgroups(window, top) if plain(g) == project), None)
+            if child and child.collapsed:
+                await child.async_set_collapsed(False)
+            destination = child or top
+            for tab in tabs:
+                if not tab.tab_group or tab.tab_group.group_id != destination.group_id:
+                    await tab.async_add_to_tab_group(destination)
+            if project and child is None:
+                window, tabs = await refresh()
+                top = find_top(window, status)
+                await window.async_create_tab_group(
+                    child_title(project), tabs, self.sub_color(top), parent=top
+                )
+            window, tabs = await refresh()
+        # Keep status blocks in workflow order. Never pass a stale list to async_set_tabs.
+        rank = list(STAGES)
+        ordered = sorted(
+            window.tabs, key=lambda t: rank.index(group_name(t)) if group_name(t) in rank else len(rank)
+        )
+        if [t.tab_id for t in ordered] != [t.tab_id for t in window.tabs]:
+            await window.async_set_tabs(ordered)
+            window, tabs = await refresh()
+        for tab in tabs:
+            actual = plain(sub_group(tab)) if sub_group(tab) else None
+            if group_name(tab) != status or actual != project:
+                raise RuntimeError("iTerm не подтвердил перенос. Проверь текущее расположение.")
+        if project and self.memory.add(status, project):
+            self.memory.save()
+        for tab in tabs:
+            choices = await self.projects.load(tab)
+            if status:
+                choices[status] = project or ""
+                if project:
+                    choices[self.projects.SOURCE] = status
+                await tab.async_set_variable(PROJECTS_VAR, json.dumps(choices, ensure_ascii=False))
+                self.projects.saved[tab.tab_id] = choices.copy()
+            self.projects.last[tab.tab_id] = (status, project)
+        log(f"перенос подтверждён, вкладок {len(tabs)}, статус {status or 'вне групп'}")
+
+    async def choose(self, window, title, detail, choices):
+        start = 0
+        while True:
+            alert = iterm2.Alert(title, detail, window.window_id)
+            page = choices[start : start + 7]
+            for text in page:
+                alert.add_button(text)
+            if len(choices) > 7:
+                alert.add_button("Далее…" if start + 7 < len(choices) else "В начало…")
+            alert.add_button("Отмена")
+            index = await alert.async_run(self.connection) - 1000
+            if 0 <= index < len(page):
+                return start + index
+            if index != len(page) or len(choices) <= 7:
+                return None
+            start = start + 7 if start + 7 < len(choices) else 0
+
+    async def transfer_menu(self, session_id):
         await self.app.async_refresh()
-        window = self.app.get_window_by_id(window_id)
-        tabs = {t.tab_id: t for t in window.tabs} if window else {}
-        if all(tab_id in tabs for tab_id in order):
-            await window.async_set_tabs([tabs[tab_id] for tab_id in order])
+        window, tab = self.find(session_id)
+        if not tab:
+            return
+        source = sub_group(tab)
+        actions = ["Только этот чат"]
+        if source:
+            actions.append(f"Весь проект «{plain(source)}» ({len(members(window, source))})")
+        others = [
+            t for t in window.tabs if t.tab_id != tab.tab_id and tab_session(t) not in self.placeholders
+        ]
+        groups = [g for g in window.tab_groups if g.parent_group_id and find_status(window, g) in STAGES]
+        if others:
+            actions.append("Другой чат…")
+        if groups:
+            actions.append("Другой проект…")
+        idx = await self.choose(window, "Что перенести?", await self.tab_title(tab), actions)
+        if idx is None:
+            return
+        whole = actions[idx].startswith(("Весь проект", "Другой проект"))
+        if actions[idx] == "Другой чат…":
+            labels = [
+                f"{group_name(t) or 'Вне групп'} › {plain(sub_group(t)) + ' › ' if sub_group(t) else ''}{(await self.tab_title(t))[:40]}"
+                for t in others
+            ]
+            i = await self.choose(window, "Выбери чат", "Вкладки этого окна", labels)
+            if i is None:
+                return
+            tab = others[i]
+            source = sub_group(tab)
+        elif actions[idx] == "Другой проект…":
+            i = await self.choose(
+                window,
+                "Выбери проект",
+                "Все его вкладки в этом разделе переедут вместе",
+                [f"{find_status(window, g)} › {plain(g)} ({len(members(window, g))})" for g in groups],
+            )
+            if i is None:
+                return
+            source = groups[i]
+            tab = members(window, source)[0]
+        moving = members(window, source) if whole else [tab]
+        snapshot = [t.tab_id for t in moving]
+        name = plain(source) if source else None
+        old = group_name(tab)
+        stages = [s for s in STAGES if not whole or s != old] + [None]
+        detail = f"{old or 'Вне групп'} › {name or 'Без проекта'} · вкладок {len(moving)}"
+        destinations = []
+        for stage in stages:
+            if not stage:
+                destinations.append("Вне групп" + (" · снять группировку" if whole else ""))
+                continue
+            match = whole and any(plain(g) == name for g in subgroups(window, find_top(window, stage)))
+            destinations.append(stage + (" · объединить" if match else ""))
+        i = await self.choose(window, "Куда перенести?", detail, destinations)
+        if i is None:
+            return
+        status = stages[i]
+        if not whole and status:
+            top = find_top(window, status)
+            available = self.project_names(window, top) if top else self.memory.names(status)
+            targets = list(dict.fromkeys(([name] if name else []) + available))
+            options = targets + ["Без проекта", "Новый подпроект…"]
+            j = await self.choose(window, status, "Выбери проект для чата", options)
+            if j is None:
+                return
+            if j == len(targets) + 1:
+                name = await iterm2.TextInputAlert(
+                    "Новый подпроект", status, "Название", "", window.window_id
+                ).async_run(self.connection)
+                name = (name or "").strip()
+                if not name:
+                    return
+            else:
+                name = targets[j] if j < len(targets) else None
+        async with self.lock:
+            await self.app.async_refresh()
+            current = self.app.get_window_by_id(window.window_id)
+            by_id = {t.tab_id: t for t in current.tabs} if current else {}
+            if not all(k in by_id for k in snapshot):
+                raise RuntimeError("Одна из вкладок закрыта. Повтори выбор.")
+            selected = [by_id[k] for k in snapshot]
+            if whole:
+                group = sub_group(selected[0])
+                if (
+                    not group
+                    or group.group_id != source.group_id
+                    or plain(group) != name
+                    or group_name(selected[0]) != old
+                    or {t.tab_id for t in members(current, group)} != set(snapshot)
+                ):
+                    raise RuntimeError("Проект изменился. Повтори выбор.")
+            await self.place(current, selected, status, name)
+        await self.redraw_all()
+
+    async def run_transfer(self, session_id, shortcut=None):
+        try:
+            if shortcut is None:
+                await self.transfer_menu(session_id)
+            else:
+                await self.move(session_id, *shortcut)
+        except Exception as error:
+            log("ошибка переноса\n" + traceback.format_exc())
+            await self.redraw_all()
+            await iterm2.Alert("Перенос не завершён", str(error)).async_run(self.connection)
 
     async def tab_title(self, tab):
         try:
@@ -1227,6 +1381,7 @@ class Tabs:
             for n in self.memory.names(plain(top))
             if n not in {plain(g) for g in live}
         ]
+        options.append(("⇄ Перенести чат или проект…", "transfer", None))
         options.append(("Новый подпроект…", "new", None))
         options.append(("Агенты окна…", "agents", None))
         if here is not None:
@@ -1254,6 +1409,9 @@ class Tabs:
             return
         _, action, target_id = options[index]
 
+        if action == "transfer":
+            await self.run_transfer(session_id)
+            return
         if action == "agents":
             await self.agent_menu(window)
             return
@@ -1436,12 +1594,39 @@ async def register(connection, tabs, key, title, short, color):
             log(f"меню подпроектов: {name}")
             tabs.spawn(tabs.sub_menu(session_id))
             return
-        await tabs.move(session_id, name, color)
+        if tab is not None and name is None and group_name(tab) is None:
+            tabs.spawn(tabs.run_transfer(session_id))
+        else:
+            tabs.spawn(tabs.run_transfer(session_id, (name, color)))
 
     await component.async_register(
         connection, iterm2.StatusBarRPC(label), onclick=logged(on_click, f"группа {short}")
     )
     tabs.bar_items.append(bar_item(component, label.__name__, color or "#80DDD4", True))
+
+
+async def register_transfer(connection, tabs):
+    async def transfer_label(knobs):
+        return ["⇄ Перенос", "⇄"]
+
+    component = iterm2.StatusBarComponent(
+        short_description="Перенести чат или проект",
+        detailed_description="Перенос чата или всех вкладок проекта в другой раздел",
+        knobs=[],
+        exemplar="⇄ Перенос",
+        update_cadence=None,
+        identifier=ID_PREFIX + ".transfer",
+    )
+
+    async def click(session_id):
+        tabs.spawn(tabs.run_transfer(session_id))
+
+    await component.async_register(
+        connection, iterm2.StatusBarRPC(transfer_label), onclick=logged(click, "перенос")
+    )
+    item = bar_item(component, "transfer_label", "#FFD071")
+    item["configuration"]["knobs"]["base: priority"] = 10
+    tabs.bar_items.append(item)
 
 
 async def register_launcher(connection, tabs, key, title, color, command):
@@ -1489,6 +1674,7 @@ async def main(connection):
     await tabs.load_placeholders()
     for key, title, short, color in GROUPS:
         await register(connection, tabs, key, title, short, color)
+    await register_transfer(connection, tabs)
     for key, title, color, command in LAUNCHERS:
         await register_launcher(connection, tabs, key, title, color, command)
     await tabs.paint_groups()
