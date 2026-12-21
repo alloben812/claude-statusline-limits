@@ -1,0 +1,4 @@
+private/
+preset.json
+__pycache__/
+*.zip
