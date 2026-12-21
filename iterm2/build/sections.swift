@@ -1,14 +1,15 @@
 import AppKit
 let target = URL(fileURLWithPath: CommandLine.arguments[1])
-let colors = [0xFF7CBA, 0x69B3FF, 0xB596FF, 0xB8C4D2, 0x80DDD4]
-let titles = ["ФОКУС НА СЕГОДНЯ","В РАБОТЕ","ОЧЕРЕДЬ","ПАУЗА","ВНЕ ГРУПП"]
+let colors = [0xFF7CBA, 0x69B3FF, 0xFFC477, 0xB596FF, 0xB8C4D2, 0x80DDD4]
+let titles = ["ФОКУС НА СЕГОДНЯ","В РАБОТЕ","ВЫЧИТКА","ОЧЕРЕДЬ","ПАУЗА","ВНЕ ГРУПП"]
+precondition(colors.count == titles.count)
 let em: CGFloat = 64
 let height: CGFloat = 110
 let ink = NSColor(srgbRed:0.065,green:0.075,blue:0.12,alpha:1)
 for (i,hex) in colors.enumerated() {
     let tint = NSColor(srgbRed: CGFloat(hex >> 16)/255, green:CGFloat(hex >> 8 & 255)/255,
                        blue:CGFloat(hex & 255)/255, alpha:1)
-    let baseFont = i == 4 ? NSFont.systemFont(ofSize:11.0) : NSFont.boldSystemFont(ofSize:11.5)
+    let baseFont = i == titles.count - 1 ? NSFont.systemFont(ofSize:11.0) : NSFont.boldSystemFont(ofSize:11.5)
     // Preserve the searchable text in iTerm and overlay its colored display form.
     let offset = Int(((" "+titles[i]) as NSString).size(withAttributes:[.font:baseFont]).width * em / baseFont.pointSize)
     let label = NSAttributedString(string:titles[i],attributes:[

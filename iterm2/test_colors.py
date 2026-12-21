@@ -37,6 +37,25 @@ class Colors(IsolatedAsyncioTestCase):
                 self.assertEqual(panel.child_title(panel.plain(group)), "\u2003" + icon + "\u2062  " + name)
         self.assertEqual(len({x[1] for x in panel.PALETTE}), 6)
 
+    def test_migrate_five_section_windows(self):
+        self.assertEqual(
+            panel.STAGES,
+            {"Фокус на сегодня": 1, "В работе": 2, "Вычитка": 3, "Очередь": 4, "Пауза": 5},
+        )
+        for number, title in enumerate(("Фокус на сегодня", "В работе", "Очередь", "Пауза"), 1):
+            for band in (
+                f"{number:02d}   {title.upper()}",
+                f"{title.upper()}   ·   {number:02d}",
+                panel.legacy_section(number, title, True),
+                "\u2003" + title.upper() + chr(0xF6C60 + (number - 1) * 2),
+                title.upper() + chr(0xF6C61 + (number - 1) * 2) + panel.ACTIVITY_SEP + "работает",
+            ):
+                self.assertEqual(panel.plain(SimpleNamespace(name=band, parent_group_id=None)), title)
+        self.assertIn("\u2003ВНЕ ГРУПП\U000f6c69   ·   Терминал", panel.FREE_LABELS)
+        self.assertIn("ВНЕ ГРУПП   ·   06   ·   Терминал", panel.FREE_LABELS)
+        self.assertTrue(panel.FREE_LABEL.startswith(panel.section_title(6, "Вне групп", True)))
+        self.assertEqual(set(panel.SUBTLE), set(panel.STAGES))
+
     async def test_tree(self):
         for original, name, expected in [
             (None, "Chat", panel.AUTO_TITLE),

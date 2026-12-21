@@ -20,14 +20,31 @@ class Portable(IsolatedAsyncioTestCase):
             await p.register_transfer(None, t)
             for args in p.LAUNCHERS:
                 await p.register_launcher(None, t, *args)
-        self.assertEqual(len(t.bar_items), 7)
+        self.assertEqual(len(t.bar_items), len(p.GROUPS) + 2)
         original = {"components": [{"class": "user-clock"}], "custom": 42}
         result = p.merged_layout(original, t.bar_items)
-        self.assertEqual(len(result["components"]), 8)
+        self.assertEqual(len(result["components"]), len(t.bar_items) + 1)
         self.assertEqual(p.merged_layout(result, t.bar_items), result)
         self.assertEqual(result["components"][0], original["components"][0])
         self.assertEqual(result["custom"], 42)
         self.assertEqual(p.item_id(result["components"][-1]), p.ID_PREFIX + ".ai.other")
+
+    async def test_upgrade_inserts_review_without_replacing_profile_items(self):
+        t = SimpleNamespace(bar_items=[])
+        with patch.object(p.iterm2.StatusBarComponent, "async_register", AsyncMock()):
+            for args in p.GROUPS:
+                await p.register(None, t, *args)
+        keys = ["focus", "work", "review", "queue", "pause", "none"]
+        ids = [p.ID_PREFIX + ".tab-group." + key for key in keys]
+        self.assertEqual([p.item_id(item) for item in t.bar_items], ids)
+        clock = {"class": "user-clock"}
+        previous = [i for i in t.bar_items if p.item_id(i) != ids[2]]
+        previous[1] = {**previous[1], "custom": True}
+        old = {"components": [clock, *previous, clock], "custom": 7}
+        layout = p.merged_layout(old, t.bar_items)
+        self.assertEqual(layout["components"], [clock, *previous[:2], t.bar_items[2], *previous[2:], clock])
+        self.assertEqual(old["components"], [clock, *previous, clock])
+        self.assertEqual(p.merged_layout(layout, t.bar_items), layout)
 
     def test_command(self):
         args = ["agent", "--model", "a b; exit", "$(test)"]

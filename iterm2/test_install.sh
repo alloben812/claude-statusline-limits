@@ -19,12 +19,17 @@ cmp "$auto/tab_group_buttons.py" tab_group_buttons.py
 cmp "$fonts/StatuslineBands.ttf" assets/StatuslineBands.ttf
 test ! -e "$config/statusline-projects.json"
 test ! -e "$config/tab-subprojects.json"
-echo '{"test":[]}' > "$config/tab-subprojects.json"
+echo '{"В работе":["Demo"],"Вычитка":["Docs"],"Очередь":["API"]}' > "$tmp/tab-subprojects.json"
+echo '{"styles":{"Docs":["📝","#28796C","#17342F"]}}' > "$tmp/statusline-projects.json"
+cp "$tmp/tab-subprojects.json" "$tmp/statusline-projects.json" "$config/"
 bash install.sh --no-restart
+cmp "$tmp/tab-subprojects.json" "$config/tab-subprojects.json"
+cmp "$tmp/statusline-projects.json" "$config/statusline-projects.json"
 bash install.sh --uninstall --no-restart
 test ! -e "$auto/tab_group_buttons.py"
 test ! -e "$fonts/StatuslineTree.ttf"
-grep -Fq '"test"' "$config/tab-subprojects.json"
+cmp "$tmp/tab-subprojects.json" "$config/tab-subprojects.json"
+cmp "$tmp/statusline-projects.json" "$config/statusline-projects.json"
 echo 'original' > "$auto/tab_group_buttons.py"
 bash install.sh --no-restart
 bash install.sh --uninstall --no-restart
