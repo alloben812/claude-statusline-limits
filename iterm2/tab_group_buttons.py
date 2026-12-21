@@ -27,6 +27,7 @@ from iterm2.profile import IconMode
 GROUPS = (
     ("focus", "Фокус на сегодня", "Фокус", "#F778BA"),
     ("work", "В работе", "Работа", "#58A6FF"),
+    ("review", "Вычитка", "Вычитка", "#FFB45E"),
     ("queue", "Очередь", "Очередь", "#A371F7"),
     ("pause", "Пауза", "Пауза", "#8B949E"),
     ("none", "Без группы", "Вне групп", None),
@@ -83,14 +84,16 @@ SUBGROUP_SHADE = 0.4  # насколько темнее цвет подпрое�
 # Local presentation. The menu, route map and disk storage keep the original names.
 SECTION_FONT = os.path.expanduser("~/Library/Fonts/StatuslineBands.ttf")
 USE_SECTIONS = os.path.isfile(SECTION_FONT)
+# Use new code points so a cached five-section font cannot draw the wrong heading.
+BAND_BASE = 0xF6C70
 
 
-def section_title(number, title, compact=False, decorated=USE_SECTIONS):
+def section_title(number, title, compact=False, decorated=USE_SECTIONS, *, base=BAND_BASE):
     # Keep the underlying Cyrillic text searchable. The final glyph draws
     # the title and number together, with space for an agent when compact.
     if not decorated:
         return f"{title.upper()}   ·   {number:02d}"
-    return "\u2003" + title.upper() + chr(0xF6C60 + 2 * (number - 1) + int(compact))
+    return "\u2003" + title.upper() + chr(base + 2 * (number - 1) + int(compact))
 
 
 def legacy_section(number, title, compact):
@@ -98,17 +101,25 @@ def legacy_section(number, title, compact):
     return chr(base) + title.upper() + chr(base + (2 if compact else 1))
 
 
+def section_aliases(number, title):
+    # Restored windows may still have the numbering and glyphs used before Вычитка.
+    yield f"{number:02d}   {title.upper()}"
+    yield section_title(number, title, decorated=False)
+    for compact in (False, True):
+        yield legacy_section(number, title, compact)
+        for base in (BAND_BASE, 0xF6C60, 0xF5D60):
+            band = section_title(number, title, compact, True, base=base)
+            yield band
+            yield band.lstrip()
+
+
 STAGES = {title: i for i, (_, title, _, color) in enumerate(GROUPS, 1) if color}
 HEADINGS = {title: section_title(i, title) for title, i in STAGES.items()}
-LABELS = {f"{i:02d}   {title.upper()}": title for title, i in STAGES.items()}
-# Accept both new variants even if the user removes the font later.
-for stage, number in STAGES.items():
-    LABELS[section_title(number, stage, decorated=False)] = stage
-    for compact in (False, True):
-        LABELS[legacy_section(number, stage, compact)] = stage
-        band = section_title(number, stage, compact, True)
-        LABELS[band] = LABELS[band.lstrip()] = stage
-        LABELS[band[:-1] + chr(ord(band[-1]) - 0xF00)] = stage
+LABELS = {
+    label: title
+    for title, number in (*STAGES.items(), ("Очередь", 3), ("Пауза", 4))
+    for label in section_aliases(number, title)
+}
 # Center the project glyph between the status edge and iTerm's fixed icon column.
 PROJECT_INSET = "\u2003"
 LEGACY_PROJECT_LEAD = "╰─ "
@@ -148,7 +159,13 @@ def agent_name(job):
 
 AUTO_TITLE = r"\(currentSession.presentationName)"
 SHELL_TITLE = r"\(currentSession.jobName) \(currentSession.presentationName)"
-SUBTLE = {"Фокус на сегодня": "#62384F", "В работе": "#294664", "Очередь": "#493D67", "Пауза": "#3D444D"}
+SUBTLE = {
+    "Фокус на сегодня": "#62384F",
+    "В работе": "#294664",
+    "Вычитка": "#614329",
+    "Очередь": "#493D67",
+    "Пауза": "#3D444D",
+}
 PALETTE = [
     ("📁", "#28796C", "#17342F"),
     ("📁", "#975256", "#40282E"),
@@ -351,12 +368,12 @@ async def tint_session(session, tint):
     await session.async_set_variable(TINT_MARK, tint or "")
 
 
-FREE_LABEL = section_title(5, "Вне групп", compact=True) + "   ·   Терминал"
-FREE_LABELS = (
-    "05   ВНЕ ГРУПП   ·   Терминал",
-    legacy_section(5, "Вне групп", True) + "   ·   Терминал",
-) + tuple(section_title(5, "Вне групп", True, decorated) + "   ·   Терминал" for decorated in (True, False))
-FREE_LABELS += tuple(v.replace(chr(0xF6C69), chr(0xF5D69)) for v in FREE_LABELS)
+FREE_LABEL = section_title(len(GROUPS), "Вне групп", compact=True) + "   ·   Терминал"
+FREE_LABELS = {
+    label + "   ·   Терминал"
+    for number in (5, len(GROUPS))
+    for label in section_aliases(number, "Вне групп")
+}
 FREE_MARK = "user.localFreeTabTitle"
 
 
@@ -714,9 +731,27 @@ def item_id(item):
 
 
 def merged_layout(layout, items):
-    components = layout.get("components", [])
-    ids = {item_id(c) for c in components}
-    return {**layout, "components": components + [c for c in items if item_id(c) not in ids]}
+    # Insert missing buttons next to their workflow neighbours on upgrade.
+    # Keep the user's existing components, their settings and their relative order.
+    components = list(layout.get("components", []))
+    ids = [item_id(c) for c in components]
+    stages = [f"{ID_PREFIX}.tab-group.{key}" for key, *_ in GROUPS]
+    for item in items:
+        ident = item_id(item)
+        if ident in ids:
+            continue
+        position = len(ids)
+        if ident in stages:
+            index = stages.index(ident)
+            before = next((key for key in stages[index + 1 :] if key in ids), None)
+            after = next((key for key in reversed(stages[:index]) if key in ids), None)
+            if before:
+                position = ids.index(before)
+            elif after:
+                position = ids.index(after) + 1
+        components.insert(position, item)
+        ids.insert(position, ident)
+    return {**layout, "components": components}
 
 
 BAR_MARK = "user.statuslineBar"
@@ -1636,7 +1671,7 @@ async def register(connection, tabs, key, title, short, color):
             tabs.projects.choice(tab, name, tabs.memory),
         )
 
-        # Leave room for all five counters and the agent launchers.
+        # Leave room for all counters and the agent launchers.
         brief = variants[-1] if isinstance(variants, list) else variants
         tiny = brief.replace(short, {"work": "Работа", "none": "Вне"}.get(key, short))
         choices = list(variants) if isinstance(variants, list) else [brief]
@@ -1652,7 +1687,7 @@ async def register(connection, tabs, key, title, short, color):
                         brief + "  " + compact,
                         here + short + " " + compact,
                         here
-                        + {"focus": "Ф", "work": "Р", "queue": "О", "pause": "П", "none": "Вне"}[key]
+                        + {"work": "Р", "review": "Выч", "none": "Вне"}.get(key, short[0])
                         + " "
                         + compact,
                         here + short + " 🟢" + str(sum(counts.values())),

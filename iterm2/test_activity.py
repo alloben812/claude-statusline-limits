@@ -91,7 +91,7 @@ class Activity(IsolatedAsyncioTestCase):
         self.assertIn("Clips", self.root.name)
         self.tabs.find = lambda sid: (self.window, self.window.tabs[int(sid)])
         with patch.object(p.iterm2.StatusBarComponent, "async_register", AsyncMock()) as rpc:
-            await p.register(None, self.tabs, *p.GROUPS[2])
+            await p.register(None, self.tabs, *next(group for group in p.GROUPS if group[0] == "queue"))
             label = rpc.await_args.args[1]
         self.assertIn("Frontend 2 Clips 1", (await label({}, "0", 1))[0])
         self.window.tabs[1].tab_group = second
@@ -104,3 +104,23 @@ class Activity(IsolatedAsyncioTestCase):
         await self.refresh()
         self.assertIn("🟢1", second.name)
         self.assertNotIn("+1", second.name)
+
+    async def test_review_button_counts_agents_after_move(self):
+        self.add("codex", "working")
+        self.add("claude", "idle")
+        self.tabs.find = lambda sid: (self.window, self.window.tabs[int(sid)])
+        with patch.object(p.iterm2.StatusBarComponent, "async_register", AsyncMock()) as rpc:
+            await p.register(None, self.tabs, *next(group for group in p.GROUPS if group[0] == "review"))
+            label = rpc.await_args.args[1]
+        await self.refresh()
+        self.assertIn("03 Вычитка 0", await label({}, "0", 1))
+        self.root.name = p.HEADINGS["Вычитка"]
+        self.root.collapsed = True
+        await self.tabs.style_sidebar(activity_only=True)
+        variants = await label({}, "0", 2)
+        self.assertTrue(variants[0].startswith("▸ 03 Вычитка 2"))
+        self.assertIn("Frontend 1", variants[0])
+        self.assertIn("▸ Выч 🟢", " ".join(variants))
+        self.assertEqual(self.tabs.running["w"]["Очередь"], {})
+        self.assertEqual(p.plain(self.root), "Вычитка")
+        self.assertIn("🟢", self.root.name)

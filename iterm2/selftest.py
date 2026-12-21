@@ -36,7 +36,6 @@ with open(SCRIPT, "rb") as _file:
 TMP = tempfile.mkdtemp(prefix="iterm-podproekty-selftest-")
 tgb.LOG_PATH = os.path.join(TMP, "log.txt")
 MEM = os.path.join(TMP, "memory.json")
-COLORS = {"В работе": "#58A6FF", "Очередь": "#A371F7", "Пауза": "#8B949E"}
 fails = []
 total = [0]
 
@@ -58,7 +57,9 @@ def read(path):
 
 async def scenarios(connection, app, wid):
     T = tgb.Tabs(connection, app, MEM, scope={wid})
-    W = lambda: app.get_window_by_id(wid)
+
+    def W():
+        return app.get_window_by_id(wid)
 
     def tab_of(s):
         return app.get_window_and_tab_for_session(app.get_session_by_id(s))[1]
@@ -77,7 +78,7 @@ async def scenarios(connection, app, wid):
         await T.redraw_all()
 
     async def button(s, status):
-        await T.move(s, status, COLORS.get(status))
+        await T.move(s, status, tgb.group_color(status))
         await settle()
 
     async def drag_status(s, status):
@@ -281,6 +282,18 @@ async def scenarios(connection, app, wid):
     check(all(loc(x) == (None, None) for x in s[1:3]), "12. снятие группировки без закрытия вкладок")
     await transfer(s[1], "Только этот", "Фокус", "Build")
     check(loc(s[1]) == ("Фокус на сегодня", "Build"), "12. возврат из вне групп")
+
+    await button(s[1], "Вычитка")
+    check(loc(s[1]) == ("Вычитка", "Build"), "12. кнопка «Вычитка» сохраняет проект")
+    await transfer(s[0], "Весь проект", "Вычитка")
+    check(
+        all(loc(x) == ("Вычитка", "Build") for x in s[:2]),
+        "12. перенос проекта в «Вычитку» объединяет вкладки",
+    )
+    await button(s[1], "Фокус на сегодня")
+    check(loc(s[1]) == ("Фокус на сегодня", "Build"), "12. из «Вычитки» можно вернуться в свой проект")
+    await transfer(s[1], "Только этот", "Вычитка", "Build")
+    check(len(tgb.members(W(), sub("Вычитка", "Build"))) == 2, "12. чат добавлен в «Вычитку» через меню")
 
     # служебные вкладки прежней версии: пустая оболочка закрывается, занятая остаётся
     await app.get_session_by_id(s[1]).async_send_text("sleep 120\n")

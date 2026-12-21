@@ -13,9 +13,9 @@ from fontTools.ttLib.tables.sbixStrike import Strike
 root = Path(__file__).resolve().parent
 name = "Statusline Bands"
 fb = FontBuilder(1000, isTTF=True)
-order = [".notdef"] + [kind + str(i) for i in range(5) for kind in ("wide", "short")]
+order = [".notdef"] + [kind + str(i) for i in range(6) for kind in ("wide", "short")]
 fb.setupGlyphOrder(order)
-fb.setupCharacterMap({0xF6C60 + i: g for i, g in enumerate(order[1:])})
+fb.setupCharacterMap({0xF6C70 + i: g for i, g in enumerate(order[1:])})
 fb.setupGlyf({g: TTGlyphPen(None).glyph() for g in order})
 fb.setupHorizontalHeader(ascent=1100, descent=-400)
 fb.setupNameTable(
@@ -25,7 +25,7 @@ fb.setupNameTable(
         uniqueFontIdentifier=name + " Regular",
         fullName=name + " Regular",
         psName="StatuslineBands-Regular",
-        version="Version 1.0",
+        version="Version 1.1",
     )
 )
 sbix = newTable("sbix")
@@ -46,6 +46,7 @@ with TemporaryDirectory() as tmp:
 fb.setupHorizontalMetrics(metrics)
 fb.setupOS2(sTypoAscender=1100, sTypoDescender=-400, usWinAscent=1100, usWinDescent=400)
 fb.setupPost()
+fb.font["head"].fontRevision = 1.1
 sbix.strikes[st.ppem] = st
 fb.font["sbix"] = sbix
 fb.save(root.parent / "assets" / "StatuslineBands.ttf")
