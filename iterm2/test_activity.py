@@ -1,0 +1,70 @@
+from types import SimpleNamespace as Obj
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
+
+import tab_group_buttons as p
+
+
+class Activity(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Obj(group_id="1", parent_group_id=None, name=p.HEADINGS["Очередь"], collapsed=False)
+        self.project = Obj(group_id="2", parent_group_id="1", name=p.child_title("Frontend"))
+        for g in [self.root, self.project]:
+            g.async_set_name = AsyncMock(side_effect=lambda text, group=g: setattr(group, "name", text))
+        self.window = Obj(window_id="w", tabs=[], tab_groups=[self.root, self.project])
+        self.app = Obj(windows=[self.window], async_refresh=AsyncMock())
+        self.tabs = p.Tabs(None, self.app)
+
+    def add(self, job, state):
+        data = {"jobName": job, "status": state}
+        session = Obj(
+            session_id=str(len(self.window.tabs)),
+            async_get_variable=AsyncMock(side_effect=data.get),
+            async_activate=AsyncMock(),
+        )
+        tab = Obj(
+            tab_group_parent=self.root,
+            tab_group=self.project,
+            sessions=[session],
+            async_get_variable=AsyncMock(return_value="Название"),
+        )
+        self.window.tabs.append(tab)
+        return session, data
+
+    async def refresh(self):
+        await self.tabs.style_sidebar(activity_only=True)
+        self.assertEqual(p.plain(self.project), "Frontend")
+        self.assertEqual(p.plain(self.root), "Очередь")
+
+    async def test_transitions(self):
+        self.add("zsh", "working")
+        _, data = self.add("codex", "idle")
+        await self.refresh()
+        self.project.async_set_name.assert_not_awaited()
+        for state in ("working", "waiting", "background", "error", "done"):
+            data["status"] = state
+            await self.refresh()
+            self.assertIn(p.STATES[state], self.project.name)
+            self.assertEqual(self.root.name, p.HEADINGS["Очередь"])
+            await self.refresh()
+            self.assertEqual(self.project.name.count(p.ACTIVITY_SEP), 1)
+        self.root.collapsed = True
+        await self.refresh()
+        self.assertIn("готово", self.root.name)
+        data["status"] = "idle"
+        await self.refresh()
+        self.assertEqual(self.project.name, p.child_title("Frontend"))
+        self.assertEqual(self.root.name, p.HEADINGS["Очередь"])
+
+    async def test_jump(self):
+        other, _ = self.add("codex", "working")
+        target, _ = self.add("claude", "waiting")
+        await self.refresh()
+        self.assertIn("ждёт ответа +1", self.project.name)
+        self.app.get_session_by_id = lambda sid: [other, target][int(sid)]
+        with patch.object(p.iterm2, "Alert") as alert:
+            alert.return_value.async_run = AsyncMock(return_value=1000)
+            await self.tabs.agent_menu(self.window)
+            self.assertIn("Claude", alert.return_value.add_button.call_args_list[0].args[0])
+        target.async_activate.assert_awaited_once()
+        other.async_activate.assert_not_awaited()
