@@ -190,13 +190,60 @@ AGENT_NAMES = {GLYPHS["codex"]: "Codex", GLYPHS["claude"]: "Claude"}
 
 
 def activity_label(rows):
-    active = [(glyph, state) for _, _, glyph, state in rows if state in STATES and state != "idle"]
-    if not active:
+    # A finished turn is not another running worker. Count only like states.
+    selected = [(glyph, state) for _, _, glyph, state in rows if state in STATES and state != "idle"]
+    if not selected:
         return ""
-    glyph, state = min(active, key=lambda item: list(STATES).index(item[1]))
-    icon = glyph if glyph not in AGENT_NAMES or os.path.isfile(ICON_FONT) else AGENT_NAMES[glyph]
-    extra = f" +{len(active) - 1}" if len(active) > 1 else ""
-    return ACTIVITY_SEP + icon + "  " + STATES[state] + extra
+    state = next(s for s in STATES if any(st == s for _, st in selected))
+    agents = [g for g, st in selected if st == state]
+    icons = " ".join(
+        g if g not in AGENT_NAMES or os.path.isfile(ICON_FONT) else AGENT_NAMES[g]
+        for g in dict.fromkeys(agents)
+    )
+    label = STATES[state]
+    if len(agents) > 1:
+        label = {"working": "работают", "waiting": "ждут ответа"}.get(state, label)
+        if state != "working":
+            label += f" ×{len(agents)}"
+    return ACTIVITY_SEP + icons + "  " + label
+
+
+def running_projects(rows):
+    """Current location of each running session, never its remembered route."""
+    counts = {}
+    for tab, _, _, state in rows:
+        if state != "working":
+            continue
+        group = sub_group(tab)
+        key = plain(group) if group else None
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def project_summary(counts, verbose=False):
+    if not counts:
+        return ""
+    parts = []
+    for name, count in counts.items():
+        icon = style_for(name)[0] if name else "▤"
+        if verbose:
+            part = name or "Без проекта"
+        elif icon == "📁":
+            part = name[:5]
+        else:
+            part = icon
+        parts.append(f"{part} {count}")
+    return "🟢 " + " ".join(parts)
+
+
+def collapsed_label(rows):
+    summary = project_summary(running_projects(rows))
+    if not summary:
+        return activity_label(rows)
+    attention = "🟡" if any(r[3] == "waiting" for r in rows) else ""
+    if any(r[3] == "error" for r in rows):
+        attention += "🔴"
+    return ACTIVITY_SEP + attention + summary
 
 
 async def window_agents(window):
@@ -215,14 +262,14 @@ async def window_agents(window):
     return [row for row in rows if row]
 
 
-def group_activity(rows):
+def group_rows(rows):
     buckets = {}
     for row in rows:
         tab = row[0]
         for g in (top_group(tab), sub_group(tab)):
             if g is not None:
                 buckets.setdefault(g.group_id, []).append(row)
-    return {key: activity_label(items) for key, items in buckets.items()}
+    return buckets
 
 
 def plain(group):
@@ -238,8 +285,10 @@ def plain(group):
     return LABELS.get(name, name)
 
 
-def child_title(name):
+def child_title(name, running=0):
     marker = style_for(name)[0]
+    if running:
+        marker = f"🟢{running}  " + marker
     return PROJECT_INSET + marker + "\u2062  " + name
 
 
@@ -830,6 +879,7 @@ class Tabs:
         self.tasks = set()
         self.bar_items = []
         self.bar_ready = set()
+        self.running = {}
         self.memory = Memory(memory_path)
         self.projects = TabProjects()
         self.placeholders = {}  # session_id заглушки → имя подпроекта
@@ -1030,20 +1080,32 @@ class Tabs:
 
     async def style_sidebar(self, activity_only=False):
         # Change only managed status trees. No extra or placeholder tabs.
-        for window in self.windows():
-            activity = group_activity(await window_agents(window)) if self.scope is None else {}
+        windows = list(self.windows())
+        live_windows = {w.window_id for w in windows}
+        self.running = {key: value for key, value in self.running.items() if key in live_windows}
+        for window in windows:
+            rows = await window_agents(window) if self.scope is None else []
+            activity = group_rows(rows)
+            current = {
+                name: running_projects([r for r in rows if group_name(r[0]) == name])
+                for name in (*STAGES, None)
+            }
+            changed = self.running.get(window.window_id) != current
+            self.running[window.window_id] = current
             groups = window.tab_groups
             roots = {g.group_id: plain(g) for g in groups if not g.parent_group_id and plain(g) in HEADINGS}
             for g in groups:
                 if g.group_id in roots:
                     status = roots[g.group_id]
-                    suffix = activity.get(g.group_id, "") if g.collapsed else ""
+                    suffix = collapsed_label(activity.get(g.group_id, [])) if g.collapsed else ""
                     title = section_title(STAGES[status], status, compact=bool(suffix)) + suffix
                     if g.name != title:
                         await g.async_set_name(title)
                 elif g.parent_group_id in roots:
                     status = roots[g.parent_group_id]
-                    title = child_title(plain(g)) + activity.get(g.group_id, "")
+                    items = activity.get(g.group_id, [])
+                    count = sum(r[3] == "working" for r in items)
+                    title = child_title(plain(g), count) + activity_label(items)
                     if g.name != title:
                         await g.async_set_name(title)
                     if activity_only:
@@ -1053,6 +1115,8 @@ class Tabs:
                     wanted = iterm2.Color.from_hex(style[1] if style else SUBTLE[status])
                     if not same_rgb(g.color, wanted):
                         await g.async_set_color(wanted)
+            if changed and self.scope is None and self.bar_items:
+                await self.bump([s for t in window.tabs for s in t.sessions])
             if self.scope is None and not activity_only:
                 updates = []
                 if AUTO_BAR and self.bar_items:
@@ -1348,7 +1412,9 @@ class Tabs:
         )
         for tab, _, glyph, state in rows:
             project = sub_group(tab)
-            where = plain(project) if project else group_name(tab) or "Вне групп"
+            where = group_name(tab) or "Вне групп"
+            if project:
+                where += " › " + plain(project)
             title = (await self.tab_title(tab)).split(" | ")[0][:28]
             alert.add_button(
                 f"{AGENT_NAMES.get(glyph, glyph)} · {STATES.get(state, 'нет статуса')} · {where} › {title}"
@@ -1574,6 +1640,25 @@ async def register(connection, tabs, key, title, short, color):
         brief = variants[-1] if isinstance(variants, list) else variants
         tiny = brief.replace(short, {"work": "Работа", "none": "Вне"}.get(key, short))
         choices = list(variants) if isinstance(variants, list) else [brief]
+        counts = tabs.running.get(window.window_id, {}).get(name) if window else None
+        if counts:
+            # In a narrow status bar keep project identities ahead of total tab counts.
+            compact = project_summary(counts)
+            here = "▸ " if tab and group_name(tab) == name else ""
+            return list(
+                dict.fromkeys(
+                    [
+                        brief + "  " + project_summary(counts, verbose=True),
+                        brief + "  " + compact,
+                        here + short + " " + compact,
+                        here
+                        + {"focus": "Ф", "work": "Р", "queue": "О", "pause": "П", "none": "Вне"}[key]
+                        + " "
+                        + compact,
+                        here + short + " 🟢" + str(sum(counts.values())),
+                    ]
+                )
+            )
         return list(dict.fromkeys(choices + [tiny, tiny.replace(dot + " ", "")]))
 
     label.__name__ = f"tab_group_label_{key}"

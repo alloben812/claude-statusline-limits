@@ -21,8 +21,11 @@ class Activity(IsolatedAsyncioTestCase):
             session_id=str(len(self.window.tabs)),
             async_get_variable=AsyncMock(side_effect=data.get),
             async_activate=AsyncMock(),
+            async_set_variable=AsyncMock(),
         )
         tab = Obj(
+            tab_id=session.session_id,
+            current_session=session,
             tab_group_parent=self.root,
             tab_group=self.project,
             sessions=[session],
@@ -60,7 +63,8 @@ class Activity(IsolatedAsyncioTestCase):
         other, _ = self.add("codex", "working")
         target, _ = self.add("claude", "waiting")
         await self.refresh()
-        self.assertIn("ждёт ответа +1", self.project.name)
+        self.assertIn("ждёт ответа", self.project.name)
+        self.assertIn("🟢1", self.project.name)
         self.app.get_session_by_id = lambda sid: [other, target][int(sid)]
         with patch.object(p.iterm2, "Alert") as alert:
             alert.return_value.async_run = AsyncMock(return_value=1000)
@@ -68,3 +72,35 @@ class Activity(IsolatedAsyncioTestCase):
             self.assertIn("Claude", alert.return_value.add_button.call_args_list[0].args[0])
         target.async_activate.assert_awaited_once()
         other.async_activate.assert_not_awaited()
+
+    async def test_two_projects_live_after_transfer(self):
+        second = Obj(group_id="3", parent_group_id="1", name=p.child_title("Clips"))
+        second.async_set_name = AsyncMock(side_effect=lambda text: setattr(second, "name", text))
+        self.window.tab_groups.append(second)
+        self.add("codex", "working")
+        _, data = self.add("codex", "working")
+        self.add("claude", "working")
+        self.add("claude", "done")
+        self.window.tabs[2].tab_group = second
+        self.root.collapsed = True
+        await self.refresh()
+        self.assertEqual(self.tabs.running["w"]["Очередь"], {"Frontend": 2, "Clips": 1})
+        self.assertIn("🟢2", self.project.name)
+        self.assertIn("🟢1", second.name)
+        self.assertIn("Front", self.root.name)
+        self.assertIn("Clips", self.root.name)
+        self.tabs.find = lambda sid: (self.window, self.window.tabs[int(sid)])
+        with patch.object(p.iterm2.StatusBarComponent, "async_register", AsyncMock()) as rpc:
+            await p.register(None, self.tabs, *p.GROUPS[2])
+            label = rpc.await_args.args[1]
+        self.assertIn("Frontend 2 Clips 1", (await label({}, "0", 1))[0])
+        self.window.tabs[1].tab_group = second
+        await self.refresh()
+        self.assertIn("🟢1", self.project.name)
+        self.assertIn("🟢2", second.name)
+        self.assertIn("Frontend 1 Clips 2", (await label({}, "0", 2))[0])
+        self.assertEqual(p.plain(second), "Clips")
+        data["status"] = "done"
+        await self.refresh()
+        self.assertIn("🟢1", second.name)
+        self.assertNotIn("+1", second.name)
