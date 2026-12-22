@@ -18,6 +18,11 @@ if [[ ${1:-} = --check-only ]]; then exit 0; fi
 mkdir -p "$base"
 release="$(mktemp -d "$base/release.XXXXXXXX")"
 cp -R "${src[0]}/." "$release/"
+# Keep the icons built from this Mac's own apps across updates.
+if [[ -f "$base/current/private/StatuslineTree.ttf" ]]; then
+    mkdir -p "$release/private"
+    cp "$base/current/private/StatuslineTree.ttf" "$release/private/"
+fi
 bash "$release/install.sh" "$@"
 ln -sfn "$release" "$base/current"
 echo 'Проверить установку можно командой bash ~/.local/share/statusline-iterm2/current/install.sh --verify'

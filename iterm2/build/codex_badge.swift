@@ -1,9 +1,21 @@
 // Cache the macOS template view for iTerm's custom icon slot, which accepts a file URL.
 import AppKit
 let args = CommandLine.arguments
-guard args.count == 4, let template = NSImage(contentsOfFile: args[1]),
+guard args.count == 4, var template = NSImage(contentsOfFile: args[1]),
       let rgb = UInt32(args[2].dropFirst(), radix: 16) else { exit(1) }
 let _ = NSApplication.shared
+// Tray templates carry wide margins. Crop to the ink so all badges get the same optical size.
+if let data = template.tiffRepresentation, let bits = NSBitmapImageRep(data: data), let cg = bits.cgImage {
+    var box = NSRect.null
+    for x in 0..<bits.pixelsWide {
+        for y in 0..<bits.pixelsHigh where (bits.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 {
+            box = box.union(NSRect(x: x, y: y, width: 1, height: 1))
+        }
+    }
+    if !box.isNull, let part = cg.cropping(to: box) {
+        template = NSImage(cgImage: part, size: box.size)
+    }
+}
 template.isTemplate = true
 let badge = NSImageView(frame: NSRect(x: 0, y: 0, width: 36, height: 36))
 badge.imageScaling = .scaleProportionallyUpOrDown

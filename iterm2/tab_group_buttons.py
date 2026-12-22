@@ -67,6 +67,8 @@ if not WORKDIR.is_absolute() or not WORKDIR.is_dir():
     WORKDIR = Path.home()
 AGENTS = CONFIG_DATA.get("agents", {})
 AUTO_BAR = CONFIG_DATA.get("auto_bar", True)
+TAB_TINT = CONFIG_DATA.get("tab_tint", True)
+AUTO_EMOJI = CONFIG_DATA.get("auto_emoji", True)
 OLD_CODEX_ICON = os.path.expanduser("~/Library/Application Support/iTerm2/graphic_chatgpt_live.png")
 CODEX_ICON = os.path.expanduser("~/Library/Application Support/iTerm2/graphic_chatgpt_green.png")
 LOG_PATH = os.path.expanduser("~/Library/Logs/iterm-tab-groups.log")
@@ -130,10 +132,14 @@ LEGACY_TAB_LEADS = tuple("\u2003" * n + branch + "─\u2002" for n in (1, 3) for
 TAB_LEADS = ("\u2003\u2003├─\u2009", "\u2003\u2003╰─\u2009")
 ICON_FONT = os.path.expanduser("~/Library/Fonts/StatuslineTree.ttf")
 INLINE_MARK = "user.itermTreeInlineIcon"
-GLYPHS = {"codex": "\U000f6c40", "claude": "\U000f6c41", "zsh": "\U000f6c42"}
+# New code points on each redraw of the icons, so a running iTerm2 cannot show cached ones.
+GLYPHS = {"codex": "\U000f6c44", "claude": "\U000f6c45", "zsh": "\U000f6c46"}
+OLD_GLYPHS = tuple("\U000f5d40\U000f5d41\U000f5d42\U000f6c40\U000f6c41\U000f6c42")
 
 
 def job_glyph(job):
+    # The npm package of Claude Code names its native binary claude.exe on macOS too.
+    job = (job or "").removesuffix(".exe")
     # iTerm reports the executable version for native Claude Code installs.
     if (
         job
@@ -189,6 +195,49 @@ def style_for(name):
     ):
         return style
     return PALETTE[zlib.crc32(name.encode("utf8")) % len(PALETTE)]
+
+
+# Used when Claude Code is missing or does not answer.
+SPARE_EMOJI = "🚀 🧭 🧪 🎯 🧩 🔭 🌿 🎨 🔧 📚 🎬 🏔️ ⚙️ 🧵 🪁 🛰️ 🍀 🔑 📐 🎲".split()
+BANNED_EMOJI = {"📁", "📂", "🗂️", "💻", "🖥️", "🟢", "🟡", "🔴"}
+EMOJI_RULES = (
+    "Подбери одно эмодзи, которое по смыслу подходит названию рабочего проекта. "
+    "Не используй занятые, папки, ноутбуки и цветные кружки. Ответь только одним эмодзи."
+)
+
+
+def clean_emoji(text, used):
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    icon = lines[-1] if lines else ""
+    if not 0 < len(icon) <= 8 or not icon.replace("\u200d", "").isprintable():
+        return None
+    if ord(icon[0]) < 0x2190 or any(c.isalnum() or c.isspace() for c in icon):
+        return None
+    return None if icon in used or icon in BANNED_EMOJI else icon
+
+
+async def ask_emoji(name, used):
+    """One small Claude Code call without tools, hooks, project rules or a saved session."""
+    argv = ["claude", "-p", "--model", "haiku", "--setting-sources", "", "--strict-mcp-config"]
+    argv += ["--tools", "", "--no-session-persistence", "--system-prompt", EMOJI_RULES]
+    # The login shell supplies the same PATH and certificates as an ordinary tab.
+    process = await asyncio.create_subprocess_exec(
+        "/bin/zsh",
+        "-lic",
+        shlex.join(argv),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        cwd=tempfile.gettempdir(),
+        start_new_session=True,
+    )
+    prompt = f"Проект: {name}\nУже заняты: {' '.join(sorted(used)) or 'нет'}"
+    try:
+        out, _ = await asyncio.wait_for(process.communicate(prompt.encode("utf8")), timeout=60)
+    except asyncio.TimeoutError:
+        process.kill()
+        return None
+    return clean_emoji(out.decode("utf8", "replace"), used) if process.returncode == 0 else None
 
 
 TINT_MARK = "user.localProjectTint"
@@ -314,7 +363,7 @@ def bare_title(text):
         if text.startswith(prefix):
             rest = text[len(prefix) :]
             if (
-                rest[:1] in GLYPHS.values() or rest[:1] in ("\U000f5d40", "\U000f5d41", "\U000f5d42")
+                rest[:1] in GLYPHS.values() or rest[:1] in OLD_GLYPHS
             ) and rest[1:2] == "\u2002":
                 return rest[2:]
             return rest
@@ -920,6 +969,9 @@ class Tabs:
         self.placeholders = {}  # session_id заглушки → имя подпроекта
         self.live = {}  # group_id подпроекта → (window_id, статус, имя) на прошлом проходе
         self.lock = asyncio.Lock()
+        self.auto_emoji = False  # main() turns it on, tests never call a model
+        self.emoji_lock = asyncio.Lock()
+        self.emoji_seen = set()
         self.ignored = set()  # окна с TEST_WINDOW_VAR
 
     def windows(self):
@@ -957,6 +1009,31 @@ class Tabs:
                 "ошибка в меню подпроектов\n"
                 + "".join(traceback.format_exception(type(error), error, error.__traceback__))
             )
+
+    async def name_emoji(self, name):
+        """Pick the icon once, when the first agent appears in a project without a style."""
+        async with self.emoji_lock:
+            used = {style_for(n)[0] for n in PROJECT_COLORS}
+            icon = None
+            try:
+                icon = await ask_emoji(name, used)
+            except OSError as error:
+                log(f"эмодзи: {error}")
+            saved = icon is not None
+            if not icon:
+                spare = [e for e in SPARE_EMOJI if e not in used] or SPARE_EMOJI
+                icon = spare[zlib.crc32(name.encode("utf8")) % len(spare)]
+            style = [icon, *style_for(name)[1:]]
+            if saved:
+                # A spare icon stays in memory only, so the next start asks again.
+                try:
+                    data = configuration()
+                    style = data.setdefault("styles", {}).setdefault(name, style)
+                    save_json(CONFIG, data)
+                except (OSError, ValueError) as error:
+                    log(f"эмодзи не сохранено: {error}")
+            PROJECT_COLORS[name] = style
+            log(f"эмодзи проекта {name}: {style[0]}{'' if saved else ' (запасное)'}")
 
     async def bump(self, sessions):
         version = next(self.version)
@@ -1140,6 +1217,10 @@ class Tabs:
                     status = roots[g.parent_group_id]
                     items = activity.get(g.group_id, [])
                     count = sum(r[3] == "working" for r in items)
+                    name = plain(g)
+                    if self.auto_emoji and items and name not in PROJECT_COLORS and name not in self.emoji_seen:
+                        self.emoji_seen.add(name)
+                        self.spawn(self.name_emoji(name))
                     title = child_title(plain(g), count) + activity_label(items)
                     if g.name != title:
                         await g.async_set_name(title)
@@ -1175,7 +1256,7 @@ class Tabs:
                             TAB_LEADS[0] if sibling and sibling.group_id == sub.group_id else TAB_LEADS[1]
                         )
                     updates.append(style_tab(tab, lead))
-                    updates.extend(tint_session(s, style[2] if style else None) for s in tab.sessions)
+                    updates.extend(tint_session(s, style[2] if style and TAB_TINT else None) for s in tab.sessions)
                 results = await asyncio.gather(*updates, return_exceptions=True)
                 for result in results:
                     if isinstance(result, Exception):
@@ -1787,6 +1868,7 @@ async def register_launcher(connection, tabs, key, title, color, command):
 
 async def main(connection):
     tabs = Tabs(connection, await iterm2.async_get_app(connection))
+    tabs.auto_emoji = AUTO_EMOJI
     try:
         await setup_sidebar(connection)
     except Exception as error:

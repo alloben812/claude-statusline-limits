@@ -1,3 +1,7 @@
+import asyncio
+import json
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
@@ -72,6 +76,42 @@ class Activity(IsolatedAsyncioTestCase):
             self.assertIn("Claude", alert.return_value.add_button.call_args_list[0].args[0])
         target.async_activate.assert_awaited_once()
         other.async_activate.assert_not_awaited()
+
+    async def test_first_agent_names_project_emoji_once(self):
+        self.tabs.auto_emoji = True
+        with tempfile.TemporaryDirectory() as folder, patch.dict(p.PROJECT_COLORS, clear=True):
+            config = Path(folder) / "config.json"
+            config.write_text('{"workdir": "~"}', encoding="utf8")
+            ask = AsyncMock(return_value="🎨")
+            with patch.object(p, "CONFIG", config), patch.object(p, "ask_emoji", ask), patch.object(p, "log"):
+                await self.refresh()
+                ask.assert_not_awaited()
+                self.add("claude", "working")
+                for _ in range(2):
+                    await self.refresh()
+                    await asyncio.gather(*self.tabs.tasks)
+                ask.assert_awaited_once_with("Frontend", set())
+                self.assertIn("🎨", self.project.name)
+                data = json.loads(config.read_text(encoding="utf8"))
+                self.assertEqual((data["workdir"], data["styles"]["Frontend"][0]), ("~", "🎨"))
+                ask.return_value = None
+                await self.tabs.name_emoji("Offline")
+                self.assertIn(p.style_for("Offline")[0], p.SPARE_EMOJI)
+                self.assertNotIn("Offline", json.loads(config.read_text(encoding="utf8"))["styles"])
+
+    def test_emoji_answer_is_checked(self):
+        for good in ("🤖", "shell noise\n🛠️\n", "👩‍💻"):
+            self.assertEqual(p.clean_emoji(good, set()), good.strip().splitlines()[-1])
+        for bad in ("", "Вот: 🤖", "ok", "📁", "🎨", "🤖 🤖"):
+            self.assertIsNone(p.clean_emoji(bad, {"🎨"}))
+
+    async def test_npm_claude_counts_as_claude(self):
+        self.assertEqual(p.job_glyph("claude.exe"), p.GLYPHS["claude"])
+        self.assertEqual(p.agent_name("claude.exe"), "Claude")
+        self.assertIsNone(p.job_glyph(None))
+        self.add("claude.exe", "working")
+        await self.refresh()
+        self.assertIn("🟢1", self.project.name)
 
     async def test_two_projects_live_after_transfer(self):
         second = Obj(group_id="3", parent_group_id="1", name=p.child_title("Clips"))
