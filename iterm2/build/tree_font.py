@@ -20,7 +20,8 @@ name = "Statusline Tree"
 fb = FontBuilder(1000, isTTF=True)
 order = [".notdef", "codex", "claude", "shell"]
 fb.setupGlyphOrder(order)
-fb.setupCharacterMap({0xF6C40 + i: key for i, key in enumerate(order[1:])})
+# Keep the previous range readable for tabs titled before an upgrade.
+fb.setupCharacterMap({base + i: key for base in (0xF6C40, 0xF6C44) for i, key in enumerate(order[1:])})
 fb.setupGlyf({g: TTGlyphPen(None).glyph() for g in order})
 fb.setupHorizontalMetrics({g: (1250, 0) for g in order})
 fb.setupHorizontalHeader(ascent=900, descent=-300)
@@ -47,9 +48,10 @@ with TemporaryDirectory() as temp:
             for a in apps
             for f in ("chatgptTemplate@2x.png", "chatgptTemplate.png")
         ]
+        claude = [a / "Claude.app/Contents/Resources/TrayIconTemplate@3x.png" for a in apps]
         for key, paths, color in [
             ("codex", chat, "#34E781"),
-            ("claude", [resources / "graphic_claude_code.tiff"], "#CC7C5E"),
+            ("claude", [*claude, resources / "graphic_claude_code.tiff"], "#D97757"),
             ("shell", [resources / "graphic_shell.tiff"], "#C5DB00"),
         ]:
             source = next((f for f in paths if f.is_file()), None)

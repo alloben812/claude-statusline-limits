@@ -67,6 +67,7 @@ if not WORKDIR.is_absolute() or not WORKDIR.is_dir():
     WORKDIR = Path.home()
 AGENTS = CONFIG_DATA.get("agents", {})
 AUTO_BAR = CONFIG_DATA.get("auto_bar", True)
+TAB_TINT = CONFIG_DATA.get("tab_tint", True)
 OLD_CODEX_ICON = os.path.expanduser("~/Library/Application Support/iTerm2/graphic_chatgpt_live.png")
 CODEX_ICON = os.path.expanduser("~/Library/Application Support/iTerm2/graphic_chatgpt_green.png")
 LOG_PATH = os.path.expanduser("~/Library/Logs/iterm-tab-groups.log")
@@ -130,7 +131,9 @@ LEGACY_TAB_LEADS = tuple("\u2003" * n + branch + "─\u2002" for n in (1, 3) for
 TAB_LEADS = ("\u2003\u2003├─\u2009", "\u2003\u2003╰─\u2009")
 ICON_FONT = os.path.expanduser("~/Library/Fonts/StatuslineTree.ttf")
 INLINE_MARK = "user.itermTreeInlineIcon"
-GLYPHS = {"codex": "\U000f6c40", "claude": "\U000f6c41", "zsh": "\U000f6c42"}
+# New code points on each redraw of the icons, so a running iTerm2 cannot show cached ones.
+GLYPHS = {"codex": "\U000f6c44", "claude": "\U000f6c45", "zsh": "\U000f6c46"}
+OLD_GLYPHS = tuple("\U000f5d40\U000f5d41\U000f5d42\U000f6c40\U000f6c41\U000f6c42")
 
 
 def job_glyph(job):
@@ -316,7 +319,7 @@ def bare_title(text):
         if text.startswith(prefix):
             rest = text[len(prefix) :]
             if (
-                rest[:1] in GLYPHS.values() or rest[:1] in ("\U000f5d40", "\U000f5d41", "\U000f5d42")
+                rest[:1] in GLYPHS.values() or rest[:1] in OLD_GLYPHS
             ) and rest[1:2] == "\u2002":
                 return rest[2:]
             return rest
@@ -1177,7 +1180,7 @@ class Tabs:
                             TAB_LEADS[0] if sibling and sibling.group_id == sub.group_id else TAB_LEADS[1]
                         )
                     updates.append(style_tab(tab, lead))
-                    updates.extend(tint_session(s, style[2] if style else None) for s in tab.sessions)
+                    updates.extend(tint_session(s, style[2] if style and TAB_TINT else None) for s in tab.sessions)
                 results = await asyncio.gather(*updates, return_exceptions=True)
                 for result in results:
                     if isinstance(result, Exception):
