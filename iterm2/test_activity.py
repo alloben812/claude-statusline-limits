@@ -73,6 +73,14 @@ class Activity(IsolatedAsyncioTestCase):
         target.async_activate.assert_awaited_once()
         other.async_activate.assert_not_awaited()
 
+    async def test_npm_claude_counts_as_claude(self):
+        self.assertEqual(p.job_glyph("claude.exe"), p.GLYPHS["claude"])
+        self.assertEqual(p.agent_name("claude.exe"), "Claude")
+        self.assertIsNone(p.job_glyph(None))
+        self.add("claude.exe", "working")
+        await self.refresh()
+        self.assertIn("🟢1", self.project.name)
+
     async def test_two_projects_live_after_transfer(self):
         second = Obj(group_id="3", parent_group_id="1", name=p.child_title("Clips"))
         second.async_set_name = AsyncMock(side_effect=lambda text: setattr(second, "name", text))

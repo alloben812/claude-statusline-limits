@@ -45,7 +45,8 @@ python_path() {
     done
     return 1
 }
-running() { [[ $restart = 1 ]] && pgrep -x iTerm2 >/dev/null 2>&1; }
+# Without -a, macOS pgrep hides its own ancestors, so a shell inside iTerm2 would not see the app.
+running() { [[ $restart = 1 ]] && pgrep -a -x iTerm2 >/dev/null 2>&1; }
 stop() {
     local pid
     while read -r pid; do

@@ -134,6 +134,8 @@ GLYPHS = {"codex": "\U000f6c40", "claude": "\U000f6c41", "zsh": "\U000f6c42"}
 
 
 def job_glyph(job):
+    # The npm package of Claude Code names its native binary claude.exe on macOS too.
+    job = (job or "").removesuffix(".exe")
     # iTerm reports the executable version for native Claude Code installs.
     if (
         job
