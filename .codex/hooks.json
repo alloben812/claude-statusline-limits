@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume|clear)$",
+        "hooks": [
+          {
+            "timeout": 10,
+            "type": "command",
+            "command": "work=$(git rev-parse --show-toplevel) && common=$(git rev-parse --path-format=absolute --git-common-dir) && here=$(git rev-parse --absolute-git-dir) && { if [ \"$common\" = \"$here\" ]; then root=$work; else case \"$common\" in */.git) root=${common%/.git} ;; *) exit 2 ;; esac; fi; bash \"$root/.claude/hooks/harness/codex.sh\" start; } || { echo \"harness: cannot verify Git hook source\" >&2; exit 2; }"
+          }
+        ]
+      }
+    ]
+  }
+}
